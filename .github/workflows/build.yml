@@ -168,7 +168,7 @@ jobs:
                           if agent is not None:
                               shutil.copy(agent, embedded_agent)
                           else:
-                              embedded_agent.write_bytes(b\"\")
+                              embedded_agent.write_bytes(b"")
                           embedded_assets += [embedded_agent]""")
           # re-indent to match (12 spaces per the linux/android branch)
           indent = "            "
@@ -179,11 +179,11 @@ jobs:
                           if agent is not None:
                               shutil.copy(agent, embedded_agent)
                               import subprocess as _sp, pathlib as _pl
-                              _script = _pl.Path(__file__).resolve().parent / \"sanitize.py\"
-                              print(f\"[embed-agent] sanitize agent {embedded_agent}\")
-                              _sp.run([\"python3\", str(_script), \"patch\", str(embedded_agent)], check=True)
+                              _script = _pl.Path(__file__).resolve().parent / "sanitize.py"
+                              print(f"[embed-agent] sanitize agent {embedded_agent}")
+                              _sp.run(["python3", str(_script), "patch", str(embedded_agent)], check=True)
                           else:
-                              embedded_agent.write_bytes(b\"\")
+                              embedded_agent.write_bytes(b"")
                           embedded_assets += [embedded_agent]""")
           replacement = "\n".join(indent + line for line in replacement.splitlines())
           src = src.replace(marker, replacement, 1)
@@ -191,47 +191,58 @@ jobs:
           print("embed-agent.py: linux/android branch hooked")
           PY
 
-      - name: build android-arm64
+      # CHANGED: build both 32-bit arm and 64-bit arm64
+      - name: build android-arm + android-arm64
         run: |
           export ANDROID_NDK_ROOT=${{ steps.ndk.outputs.ndk-path }}
           export STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-          mkdir build-android-arm64
-          cd build-android-arm64
-          ../frida/configure --host=android-arm64
-          make
+          for arch in arm arm64; do
+            echo "===== configure + make for android-$arch ====="
+            mkdir -p "build-android-$arch"
+            (
+              cd "build-android-$arch"
+              "../frida/configure" --host="android-$arch"
+              make
+            )
+          done
 
-      - name: sanitize + strip server
+      # CHANGED: sanitize + strip + audit both arches
+      - name: sanitize + strip + strings audit (both arches)
         run: |
           export ANDROID_NDK_ROOT=${{ steps.ndk.outputs.ndk-path }}
           export STRIP="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-          server="build-android-arm64/subprojects/frida-core/server/frida-server"
-          python3 tools/sanitize.py patch "$server"
+          for arch in arm arm64; do
+            server="build-android-$arch/subprojects/frida-core/server/frida-server"
+            echo "===== sanitize $arch ====="
+            python3 tools/sanitize.py patch "$server"
+            echo "===== strings audit $arch ====="
+            python3 tools/sanitize.py report "$server"
+          done
 
-      - name: strings audit (fail on residual signatures)
-        run: |
-          python3 tools/sanitize.py report \
-            build-android-arm64/subprojects/frida-core/server/frida-server
-
+      # CHANGED: package both arches
       - name: package
         run: |
           ver="${{ needs.check.outputs.frida_version }}"
-          src="build-android-arm64/subprojects/frida-core/server/frida-server"
-          dst="frida-server-$ver-android-arm64"
-          cp "$src" "$dst"
-          gzip "$dst"
-          ls -la "$dst.gz"
+          for arch in arm arm64; do
+            src="build-android-$arch/subprojects/frida-core/server/frida-server"
+            dst="frida-server-$ver-android-$arch"
+            cp "$src" "$dst"
+            gzip -f "$dst"
+            ls -la "$dst.gz"
+          done
 
+      # CHANGED: upload both assets in one release
       - name: upload release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           tag="${{ needs.check.outputs.build_tag }}"
           ver="${{ needs.check.outputs.frida_version }}"
-          asset="frida-server-$ver-android-arm64.gz"
 
           notes=$(cat <<EOF
           frida $ver — per-build polymorphic anti-detection build.
 
+          - arch:        android-arm (32-bit) + android-arm64 (64-bit)
           - prgname:    \`$PRG\`
           - memfd:      \`$MEMFD\`
           - agent prefix: \`$AGENT_PREFIX\`
@@ -252,4 +263,5 @@ jobs:
             --repo "${{ github.repository }}" \
             --title "$tag" \
             --notes "$notes" \
-            "$asset"
+            "frida-server-$ver-android-arm.gz" \
+            "frida-server-$ver-android-arm64.gz"
